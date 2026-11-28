@@ -60,8 +60,11 @@ DEFAULT = 2
 #   boss3_single = 区域 3 首领只用一队打、打不过就撤退。2026-11-27 用户定的：这一条也不再是默认的，放进「更多选项」（界面勾了 = --boss3-single）。
 #     False（默认）：哪一档都是打输了下一次多编一队（以前只有第三、四档这样）；True：只编队伍 1，重打也不加队，打满次数还不过就撤退重开。
 #     （手上 83 场区域 3 首领的记录：一队打 34 胜 49 负，赢的也要 63～89 秒；三队打的最终首领 21 胜 0 负。）
+#   no_gargoyle = 开局看到区域 3 首领是暗黑滴水嘴兽就撤退重开。2026-11-28 用户定的：“加个选项 开局看到暗黑滴水嘴兽就重开（暗黑滴水兽目前胜率最低）”，
+#     放在「第一层没有双角色格就重开」上面（界面勾了 = --gargoyle-reroll）。哪一档都能勾，默认不勾。只看区域 3 首领；开局没认出首领是谁就照常走。
+#     （手上所有记录里一队打它 39 场 7 胜，第一次打 17 场只赢 1 场；日服攻略也把它算作区域 3 里最差的首领。）
 REROLL_DEFAULTS: dict[str, Any] = {"boss_want": [], "boss_avoid": [], "event_min": 400, "areas": 2, "auto_avoid": True, "no_shop_areas": [2],
-                                   "no_shop_always": False, "marks_first": 0, "double_ex4": False, "boss3_single": False}
+                                   "no_shop_always": False, "marks_first": 0, "double_ex4": False, "boss3_single": False, "no_gargoyle": False}
 
 
 def get(n: Any) -> Tier:
@@ -82,6 +85,7 @@ def reroll_of(cfg: dict[str, Any] | None) -> dict[str, Any]:
     out["no_shop_always"] = bool(out["no_shop_always"])
     out["double_ex4"] = bool(out["double_ex4"])
     out["boss3_single"] = bool(out["boss3_single"])
+    out["no_gargoyle"] = bool(out["no_gargoyle"])
     try:
         out["marks_first"] = max(0, min(2, int(out["marks_first"] or 0)))
     except (TypeError, ValueError):

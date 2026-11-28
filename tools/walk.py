@@ -31,7 +31,7 @@ from longniang_pcr import damage as DM
 from longniang_pcr import chars as CH
 from longniang_pcr import config, console, ocr, paths, wiki
 from longniang_pcr.device.device import Device, DeviceError
-from longniang_pcr.flows.walk import MOVE_NAMES, SHOP_OPT, Relap, Walk, load_event_defaults, shops_summary
+from longniang_pcr.flows.walk import GARGOYLE_OPT, MOVE_NAMES, SHOP_OPT, Relap, Walk, load_event_defaults, shops_summary
 from longniang_pcr.human import Human, HumanParams
 from longniang_pcr import runlog as RL
 from longniang_pcr.runlog import RunLog
@@ -117,6 +117,8 @@ def main() -> int:
     ap.add_argument("--no-shop-reroll", action="store_true", help="第一档：第二层（区域 2）绕不开商店时不重开（默认会重开）")
     ap.add_argument("--shop-reroll", action="store_true",
                     help="第二层（区域 2）要有一条不过商店、又经过极难的路才往下走，没有就撤退重开——哪一档都能带（第一档本来就带；第四档不走极难、只看商店；界面「更多选项」里的勾）")
+    ap.add_argument("--gargoyle-reroll", action="store_true",
+                    help="开局看到这一局的区域 3 首领是暗黑滴水嘴兽就撤退重开——哪一档都能带（界面「更多选项」里的勾）")
     ap.add_argument("--marks-reroll", action="store_true", help="第一层（区域 1）踩不到两个印记格（给角色的格子）就撤退重开（界面「更多选项」里的勾）")
     ap.add_argument("--ex4-reroll", action="store_true", help="第四层（区域 4）的两个极难没法都走到就撤退重开（不带 = 只打走得到的，不为这个重开）")
     ap.add_argument("--boss3-single", action="store_true", help="第三层（区域 3）首领只用一队打，打不过就撤退（不带 = 打输了下一次多编一队）")
@@ -171,6 +173,8 @@ def main() -> int:
         reroll["no_shop_always"] = True
         reroll["no_shop_areas"] = reroll["no_shop_areas"] or [2]
     shop_any = bool(reroll["no_shop_always"] and reroll["no_shop_areas"] and not tier.reroll)
+    if args.gargoyle_reroll:                         # 2026-11-28 用户要的：开局看到暗黑滴水嘴兽就重开
+        reroll["no_gargoyle"] = True
     if args.marks_reroll:                            # 2026-11-27 用户要的：第一层没双角色格就重开
         reroll["marks_first"] = 2
     if args.ex4_reroll:                              # 2026-11-27 用户定的：四层没双 ex 重开放进选项，不再是默认的
@@ -180,7 +184,7 @@ def main() -> int:
     max_restarts = max(0, int(wk.get("max_restarts", 3)))
     if tier.max_restarts is not None:                # 第一档要凹首领、凹事件，重开次数放宽
         max_restarts = max(max_restarts, tier.max_restarts)
-    if shop_any or reroll["marks_first"] or reroll["double_ex4"] or reroll["boss3_single"]:
+    if shop_any or reroll["marks_first"] or reroll["double_ex4"] or reroll["boss3_single"] or reroll["no_gargoyle"]:
         # 勾了这几条“不合意就重开”：重开是常有的事（不用门票），上限和第一档一样放宽，不然三次就停了
         max_restarts = max(max_restarts, TR.TIERS[1].max_restarts or 20)
     log = RunLog("farm" if args.farm else "clear" if args.full else "walk")
@@ -251,6 +255,8 @@ def main() -> int:
                 + (f"；区域 {'、'.join(str(a) for a in reroll['no_shop_areas'])} 不走商店——有不过商店、极难又一列不落的路就走那条，绕不开就重开"
                    if reroll["no_shop_areas"] else "；路过商店不重开")
                 + f"；最多重开 {max_restarts} 次（改这些：config/settings.json 的 walk.reroll）。")
+    if reroll["no_gargoyle"]:
+        log.say(f"  勾了「{GARGOYLE_OPT}」：开局先看这一局的区域 3 首领，是暗黑滴水嘴兽就撤退重开（不用门票）；没认出首领是谁就照常走。最多重开 {max_restarts} 次。")
     if reroll["marks_first"]:
         log.say(f"  勾了「第一层没双角色格就重开」：区域 1 要踩到 {reroll['marks_first']} 个印记格（给角色的格子），踩不到就撤退重开（不用门票）；最多重开 {max_restarts} 次。")
     if shop_any:

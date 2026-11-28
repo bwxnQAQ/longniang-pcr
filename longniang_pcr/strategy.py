@@ -114,6 +114,7 @@ ATTEMPTS = {"normal": ["fast", "steady", "sturdy"], "extreme": ["burst", "steady
 OFF_SIDE = {"attack": 28.0, "break": 24.0, "buff": 18.0, "debuff": 10.0, "support": 6.0}
 SIDES = ("phys", "magic")
 SIDE_CN = {"phys": "物理队", "magic": "法队"}
+ATK_CN = {"phys": "物理", "magic": "魔法"}
 # 敌人是一群还是一个（2026-11-18 用户定的：多目标上打一群的角色，单体上打单体的）。只看输出位（攻击、破防）；没有资料的角色不加不减
 #   multi：打一群的输出每个加 AOE_FIT，只会打单体的扣 AOE_MISS；single：打单体的加 ONE_FIT，只会打一群的扣 ONE_MISS（范围技能打一个也打得到，扣得少）
 AOE_FIT, AOE_MISS, ONE_FIT, ONE_MISS = 10.0, 8.0, 8.0, 4.0
@@ -163,6 +164,10 @@ SELF_FRONT = 60.0                                      # 自损的角色（标�
                                                        # 前面有人挡着就不扣：用户 11-18 手动打赢母鸡的那一队里就有花音（连结爆发扣自己的血），站在坦克后面没问题
 FRONT_SOFT = 30.0                                      # 极难、首领战：站最前面的人不是坦克时，按她的耐打程度加分 × min(耐打程度, 1)——同样好的队里挑前面扛得住的
 PACK_FREE, PACK_STEP = 150, 12.0                       # 对策表写了 pack（站位要集中，比如熔岩龙）：其他人比最前面的人靠后超过 PACK_FREE 的部分，每 100 扣 PACK_STEP（每人各算）
+# 2026-11-28 用户定的熔岩龙打法：“最好全放物理前卫凑在一起打”（11-19 说过一次：几个偏硬的前排物理角色一起上、不上坦克也能抗住）。
+# 对策表写 vanguard = "phys"：名单里凑得出时至少带 VANGUARD_WANT 个那一边的前卫（少一个算差一条攻略要求），多带一个再加 VANGUARD 分；
+# 站最前面的人还要够肉（TOUGH_MIN）。手上 35 场熔岩龙：三个以上前卫挤在一起的 9 场全赢；最前面是站位 406、耐打 0.17 的“坦克”那 3 场全输。
+VANGUARD_WANT, VANGUARD = 3, 25.0
 PROVEN, PROVEN_MAX = 4.0, 3                            # 这一局里赢过的人：每赢一场加 PROVEN，最多算 PROVEN_MAX 场（赢过的阵容优先沿用，换路线要有明显好处才换）
 PVP_OUT = 45.0                                         # 纯竞技场用的角色（data/characters.json 的 pvp）：不是坦克时扣这么多——名单里实在没人了才会上
 TOUGH_ALL = 20.0                                       # 对策表写了 tough_all（会随机点杀脆皮的关：攻击装置、炸弹装置）：每个人按耐打程度加分 × min(耐打程度, 1)
@@ -176,6 +181,8 @@ SPREAD_NEAR = 200.0                                    # 对策表写了 spread�
 AOE_WANT = 3                                           # 极难关里攻略点名要范围输出（need_hit = aoe）的：队里会打一群的输出至少要这么多个（名单里没那么多就有几个带几个）
 UNOWNED = 400.0                                        # 玩家自己没有的角色（黎明界借来的，练度低）：每上一个扣这么多——比站位、保命位、点名的效果都大，最优先上自己有的
 OWN_DEALERS = 2                                        # 但一队里至少要有这么多个输出：玩家自己有的输出不够数时，缺的那几个输出位上借来的不扣
+REPEAT_STEPS = (1.0, 4.0, 12.0)                        # 换不出来就加码再排（REPEAT_AVOID 的几倍）：最后一档比一条攻略要求（GUIDE_GAP）扣得还重——
+                                                       # 2026-11-28：同样五个人输了又原样上一次没有意义（熔岩龙那一趟第二、三次是同一队，都是时间到）
 REPEAT_AVOID = 25.0                                    # 排出来的队和输过的某一队一模一样：把这一队里不是保命位的人各扣这么多再排一次
 KEEP = 0.6                                             # 已经在队里的人：分数一样时不换，少点几下
 MARK_ORDER = ["dark", "fire", "light", "water", "wind"]
@@ -245,6 +252,18 @@ def tough_vs(u: Unit, kind: str | None = None) -> float:
 def can_heal(u: Unit) -> bool:
     """这个人算不算“有奶”：职能是治疗的，或者技能里能给全队回血的（2026-11-19 用户定的：不一定带纯奶）。"""
     return u.kind == "heal" or u.heal >= 1
+
+
+def real_tank(u: Unit) -> bool:
+    """算不算能顶在最前面的坦克：职能是坦克，而且耐打程度没有低到 TOUGH_MIN 以下（不认识名字、没有资料的照样算坦克）。
+    2026-11-28：职能标着坦克、其实很脆的不当坦克用——见过的 35 个坦克里有两个：可璃亚（堕天使）0.19、秋乃 0.27（别的都在 0.43 以上，多数 0.9～1.3）。
+    可璃亚（堕天使）顶在最前面的 4 场全输（熔岩龙三次都是开场 4.8 秒倒，暗黑滴水嘴兽一次 49 秒倒光），秋乃当坦克的 3 场也全输。"""
+    return u.kind == "tank" and not (0.0 < u.tough < TOUGH_MIN)
+
+
+def is_vanguard(u: Unit, side: str | None) -> bool:
+    """是不是 side 这一边（"phys" / "magic"）的前卫：站位在前排（比 FRONT_ROW 小），而且打的是这一边的伤害。"""
+    return u.pos is not None and u.pos < FRONT_ROW and side in SIDES and u.atk == side
 
 
 @dataclass
@@ -343,8 +362,9 @@ def crowd(team: Sequence[Unit], gap: float) -> int | None:
 def roster_facts(units: Sequence[Unit], tweak: dict[str, Any] | None = None) -> dict[str, Any]:
     """名单里“做得到什么”（核对攻略要求时用：名单里根本没有那种人，就不算差）。一份名单算一次，排队时每一队都拿它对。"""
     want = frozenset((tweak or {}).get("want") or [])
-    return {"tank": any(u.kind == "tank" for u in units),
+    return {"tank": any(real_tank(u) for u in units),
             "sturdy": any(u.tough >= TOUGH_MIN and u.pos is not None and u.pos < STAND_IN_ROW for u in units),
+            "vanguard": {sd: len({_one(u) for u in units if is_vanguard(u, sd)}) for sd in SIDES},
             "heal": any(can_heal(u) for u in units),
             "aoe": aoe_dealers(units),
             "side": {sd: sum(1 for u in units if u.kind in DAMAGE and u.atk == sd) for sd in SIDES},
@@ -361,7 +381,7 @@ def weak_front(team: Sequence[Unit], units: Sequence[Unit] | dict[str, Any]) -> 
     facts = units if isinstance(units, dict) else roster_facts(units)
     front = min(team, key=lambda z: z.pos)
     if facts["tank"]:
-        return front.kind != "tank"
+        return not real_tank(front)
     if facts["sturdy"]:
         return front.tough < TOUGH_MIN
     return False
@@ -419,6 +439,14 @@ def guide_gaps(team: Sequence[Unit], units: Sequence[Unit] | dict[str, Any], twe
         out.append(("没带站最前面的坦克", 1))
     if "heal" in always and facts["heal"] and not any(can_heal(u) for u in team):
         out.append(("没带有奶的人", 1))
+    van = tw.get("vanguard")
+    if van in SIDES and front is not None and facts["placed"] >= 5:
+        short = min(VANGUARD_WANT, int((facts.get("vanguard") or {}).get(van, 0))) - sum(1 for u in team if is_vanguard(u, van))
+        if short > 0:
+            out.append((f"{ATK_CN[van]}前卫少带 {short} 个（攻略：前卫凑在一起分担它的范围技能）", short))
+        hk = (tw.get("hits") or {}).get("type")
+        if facts["sturdy"] and tough_vs(front, hk if hk in SIDES else None) < TOUGH_MIN:
+            out.append(("站最前面的人不够肉（它的单体技能一直打最前面那个人）", 1))
     if tw.get("pack") and front is not None and facts["placed"] >= 5:
         far = sum(1 for u in team if u is not front and u.pos - front.pos > PACK_FAR)
         if far:
@@ -429,17 +457,17 @@ def guide_gaps(team: Sequence[Unit], units: Sequence[Unit] | dict[str, Any], twe
 def tank_in_front(team: Sequence[Unit]) -> bool | None:
     """队里的坦克是不是站在最前面（站位数比其他人都小）。坦克不在最前面就挡不了刀，带了也没意义。
     队里没有坦克、或者坦克的站位不知道，返回 None（不判断）；和别人站位一样、分不出谁在前，算 False。"""
-    tanks = [u.pos for u in team if u.kind == "tank" and u.pos is not None]
+    tanks = [u.pos for u in team if real_tank(u) and u.pos is not None]        # 很脆的“坦克”不算（real_tank）
     if not tanks:
         return None
     front = min(tanks)
-    return all(front < u.pos for u in team if u.kind != "tank" and u.pos is not None)
+    return all(front < u.pos for u in team if not real_tank(u) and u.pos is not None)
 
 
 def stand_in_tank(team: Sequence[Unit]) -> Unit | None:
     """队里没有坦克时，谁在顶坦克的位置：站最前面（站位数比别人都小）、是前排或中排的人、而且够肉（tough ≥ TOUGH_MIN）的那个人。
     队里有坦克、有人的站位不知道（说不准谁在最前）、最前面的人不够肉或者是后排的，都返回 None。"""
-    if not team or any(u.kind == "tank" for u in team) or any(u.pos is None for u in team):
+    if not team or any(real_tank(u) for u in team) or any(u.pos is None for u in team):
         return None
     front = min(team, key=lambda z: z.pos)             # 敌人先打离得最近的人：谁站位数最小谁挨打
     if sum(1 for u in team if u.pos == front.pos) > 1 or front.tough < TOUGH_MIN or front.pos >= STAND_IN_ROW:
@@ -523,7 +551,7 @@ def team_score(team: Sequence[Unit], profile: str, weak: str | None = None, twea
     if hard and front is not None:
         if "selfharm" in front.tags:
             total -= SELF_FRONT
-        if front.kind != "tank":
+        if not real_tank(front):
             total += FRONT_SOFT * min(max(tough_vs(front, hit_kind), 0.0), 1.0)
         elif hit_kind and not tank_void:
             total += TANK_FIT * (min(max(tough_vs(front, hit_kind), 0.5), 1.5) - 1.0)
@@ -548,8 +576,12 @@ def team_score(team: Sequence[Unit], profile: str, weak: str | None = None, twea
             total -= SPREAD_NEAR * (crowd(team, gap) or 0)
     if (tweak or {}).get("pack") and front is not None:
         total -= PACK_STEP * sum(max(0.0, u.pos - front.pos - PACK_FREE) for u in team if u is not front) / 100.0
+    van = (tweak or {}).get("vanguard")
+    if van in SIDES:                                 # 那一边的前卫：带得越多越好（用户：最好全放物理前卫）
+        total += VANGUARD * sum(1 for u in team if is_vanguard(u, van))
     for role in need:
-        ok = healers >= heal_min if role == "heal" else (seen.get(role, 0) > 0 and not (role == "tank" and tank_void))
+        ok = (healers >= heal_min if role == "heal" else (any(real_tank(u) for u in team) and not tank_void) if role == "tank"
+              else seen.get(role, 0) > 0)
         if ok:
             total += NEED_GUARD if role in GUARD else NEED
         elif role == "tank" and (tweak or {}).get("stand_in", True):       # 名单里没有坦克：够肉的前排顶在最前面也算（给的分比真坦克少）
@@ -579,7 +611,7 @@ def _shortlist(units: Sequence[Unit], weak: str | None, cap: int = 30, must_tags
 
     rank = lambda z: (z.owned is False, -z.power, z.attr != weak, not z.hit, not z.selected, z.order)      # noqa: E731  玩家自己有的排在借来的前面
     of = lambda kind: sorted((u for u in units if u.kind == kind), key=rank)             # noqa: E731
-    tanks = sorted((u for u in units if u.kind == "tank"), key=lambda z: (z.owned is False, z.pos if z.pos is not None else 9999, -z.power, z.order))
+    tanks = sorted((u for u in units if real_tank(u)), key=lambda z: (z.owned is False, z.pos if z.pos is not None else 9999, -z.power, z.order))
     healers = sorted((u for u in units if can_heal(u)), key=lambda z: (z.owned is False, -z.power, -z.heal, z.order))
     add(sorted((u for u in units if u.effective or (must_tags & u.tags)), key=rank)[:5])
     if "tank" in need:
@@ -779,7 +811,7 @@ def choose_team(units: Sequence[Unit], kind: str = "normal", weak: str | None = 
         tweak = {**(tweak or {}), "_own": own_dealers(units)}
     if (tweak or {}).get("strict") and "_facts" not in tweak:                   # 极难关按攻略来：名单里做得到什么，先算好
         tweak = {**tweak, "_facts": roster_facts(units, tweak)}
-    if any(u.kind == "tank" for u in units):          # 名单里有坦克：要坦克就带真坦克，不拿别人顶
+    if any(real_tank(u) for u in units):              # 名单里有坦克：要坦克就带真坦克，不拿别人顶（很脆的“坦克”不算，见 real_tank）
         tweak = {**(tweak or {}), "stand_in": False}
     rest = [u for u in units if not any(u is m for m in must)]
     n0 = max(0, min(size, len(rest) + len(must)) - len(must))
@@ -839,21 +871,23 @@ def plan_of(units: Sequence[Unit], team: Sequence[Unit], profile: str, weak: str
 def choose_new_team(units: Sequence[Unit], kind: str = "normal", weak: str | None = None, attempt: int = 0,
                     lost: Sequence[Iterable[str]] = (), **kw: Any) -> tuple[TeamPlan, bool]:
     """和 choose_team 一样，但不原样再上输过的队：lost = 这一场前面输掉的每一队的名字。
-    排出来的队和其中某一队一模一样时，把这一队里不是保命位的人各扣 REPEAT_AVOID 再排一次；还是一样（名单里换不出别人）就只好原样上。
+    排出来的队和其中某一队一模一样时，把这一队里不是保命位的人各扣 REPEAT_AVOID 再排一次；还一样就加码再排（REPEAT_STEPS，
+    最后一档宁可差一条攻略要求也不原样再上）；加到头还是一样（名单里真的换不出别人）才原样上。
     返回（队伍, 是不是为了不重复换过人）。"""
     plan = choose_team(units, kind, weak, attempt, **kw)
     seen = [frozenset(x) for x in lost if x]
     names = lambda p: frozenset(u.name for u in p.team if u.name)      # noqa: E731
     if not seen or names(plan) not in seen or any(not u.name for u in plan.team):
         return plan, False
-    avoid = dict(kw.get("avoid") or {})
-    for u in plan.team:
-        if u.kind not in GUARD:
-            avoid[u.name] = avoid.get(u.name, 0.0) + REPEAT_AVOID
-    again = choose_team(units, kind, weak, attempt, **{**kw, "avoid": avoid})
-    if names(again) in seen:
-        return plan, False
-    return again, True
+    for step in REPEAT_STEPS:
+        avoid = dict(kw.get("avoid") or {})
+        for u in plan.team:
+            if u.kind not in GUARD:
+                avoid[u.name] = avoid.get(u.name, 0.0) + REPEAT_AVOID * step
+        again = choose_team(units, kind, weak, attempt, **{**kw, "avoid": avoid})
+        if names(again) not in seen:
+            return again, True
+    return plan, False
 
 
 def roster_side(units: Iterable[Unit]) -> str | None:

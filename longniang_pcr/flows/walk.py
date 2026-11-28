@@ -160,6 +160,21 @@ LABEL_NAMES = {"normal": "普通", "extreme": "极难", "boss": "首领", None: 
 KIND_CN = {"normal": "普通战", "extreme": "极难", "boss": "首领战"}
 # 「更多选项」里绕商店那个勾在日志里的叫法（界面上的全名见 tools/gui.py 的 shop2）。2026-11-28 用户定的：必须绕过商店且经过极难才不重开
 SHOP_OPT = "第二层不能既绕开商店又经过极难就重开"
+
+
+def relic_dot_note(lv: int) -> str:
+    """靠削弱（弱体）系列遗物的持续伤害来打的关（对策表 relic_dot，好朋友X）：按削弱系列现在几级说一句。
+    系列效果（GameWith 的表）：4 级起给敌人全体挂黑炎（每秒 1 万，每次再涨 5%）；9 级起敌人受到的持续伤害 +1000%（一下最多 50 万）。"""
+    if lv >= 9:
+        return f"削弱系列现在 {lv} 级（工具自己记的）：遗物给敌人挂的黑炎（持续伤害）到 9 级已经加强过，这一关主要靠它烧。"
+    if lv >= 4:
+        return f"削弱系列现在 {lv} 级（工具自己记的）：到了 4 级，遗物会给敌人挂黑炎（持续伤害）；到 9 级还会再加强。"
+    return (f"削弱系列现在 {lv} 级（工具自己记的），还不到 4 级：遗物的黑炎（持续伤害）还没有，这一关只能靠名单里会上持续伤害的角色和破防硬打，会很慢。")
+
+
+# 「更多选项」里“开局看到暗黑滴水嘴兽就重开”那个勾（界面键 gargoyle，reroll 里的 no_gargoyle）。2026-11-28 用户定的
+GARGOYLE = "暗黑滴水嘴兽"
+GARGOYLE_OPT = "开局看到暗黑滴水嘴兽就重开"
 PROFILE_CN = {"fast": "打法：快攻", "steady": "打法：稳（带坦克和治疗）", "sturdy": "打法：加厚", "burst": "打法：全输出"}
 HIT_CN = {"aoe": "打一群", "single": "打单体", "both": "单体和一群都行"}
 # 队伍编组的名单一屏放不下时往下翻：每次拖多远（1280×720 坐标）。首领战一屏只有一行（行距 147），普通战两行；
@@ -340,6 +355,8 @@ class Walk:
         self.scout, self.boss_avoid = bool(scout), [str(x) for x in (boss_avoid or [])]
         if self.tier.reroll:
             self.boss_avoid += [x for x in self.reroll["boss_avoid"] if x not in self.boss_avoid]
+        if self.reroll["no_gargoyle"]:               # 勾了「开局看到暗黑滴水嘴兽就重开」：开局一定要看首领（设置里关了也看）
+            self.scout = True
         self.scout_step = 0                          # 0 = 还没看区域 3 首领，1 = 还没看最终首领，2 = 看完了（或者看不了）
         self.scout_wait, self.scout_miss = False, 0  # 刚点了图标、在等「魔物详情」弹出来；点了没反应的次数
         self.bosses: list[str | None] = [None, None]  # 这一局的 [区域 3 首领, 最终首领]（对策表里的名字；没认出来是 None）
@@ -1145,6 +1162,11 @@ class Walk:
         """两个首领看完了：要重开的重开；不重开就记下它们要什么，招募时对应着拿。"""
         r = self.r
         why = TR.boss_verdict(self.bosses, self.reroll["boss_want"] if self.tier.reroll else [], self.boss_avoid)
+        if not why and self.reroll["no_gargoyle"]:   # 只看区域 3 首领；没认出来是谁就不凹（认不出就一直重开不行）
+            if self.bosses[0] == GARGOYLE:
+                why = f"这一局的区域 3 首领是{GARGOYLE}（勾了「{GARGOYLE_OPT}」）"
+            elif self.bosses[0] is None:
+                r.log.say(f"      勾了「{GARGOYLE_OPT}」，但这一局的区域 3 首领没认出来是谁：照常走。")
         if why:
             self.want_retreat, self.restart = True, True
             self.why_retreat = why
@@ -1803,7 +1825,7 @@ class Walk:
             who = "、".join(show(u) for u in plan.team)
             self.last_team = [u.name or f"{CD.ROLE_CN[u.role]}/{CD.ATTR_CN[u.attr]}" for u in plan.team]
             self.last_roles = {u.name: u.kind for u in plan.team if u.name}
-            sub0 = ST.stand_in_tank(plan.team) if "tank" in ((tweak2 or {}).get("need") or []) and not any(u.role == "tank" for u in units) else None
+            sub0 = ST.stand_in_tank(plan.team) if "tank" in ((tweak2 or {}).get("need") or []) and not any(ST.real_tank(u) for u in units) else None
             self.last_front = (sub0.name, sub0.tough) if sub0 is not None else None        # 这一场是谁在顶坦克的位置（没有坦克、拿肉的前排顶时才有）
             # 这一队带着哪种保命的人（打输了要用：已经带了还那样倒，下一次就不能只是“带一个”）
             self.last_had = (["tank"] if ST.tank_in_front(plan.team) or sub0 is not None else []) + (["heal"] if any(ST.can_heal(u) for u in plan.team) else [])
@@ -1831,16 +1853,20 @@ class Walk:
                                               if hs else "名单里没有会给全队回血的人，带不了") + "。")
             if why_retry:
                 r.log.say(f"      {why_retry}。")
-            if any(u.role == "tank" for u in plan.team) and "tank" in (tweak2.get("need") or []):
+            soft = [u for u in units if u.kind == "tank" and not ST.real_tank(u)]       # 职能标着坦克、其实很脆的（ST.real_tank）
+            if soft and plan.profile != "fast" and ("tank" in (tweak2.get("need") or []) or (tweak2 or {}).get("vanguard")):
+                r.log.say("      " + "、".join(f"{u.name}（耐打 {u.tough:g}）" for u in soft) + f" 的职能是坦克，但耐打程度不到 {ST.TOUGH_MIN:g}"
+                          "（一般坦克是 1）：顶不住最前面，不当坦克用。")
+            if any(ST.real_tank(u) for u in plan.team) and "tank" in (tweak2.get("need") or []):
                 front = ST.tank_in_front(plan.team)
-                tk = min((u for u in plan.team if u.role == "tank" and u.pos is not None), key=lambda u: u.pos, default=None)
+                tk = min((u for u in plan.team if ST.real_tank(u) and u.pos is not None), key=lambda u: u.pos, default=None)
                 if front and tk is not None:
                     r.log.say(f"      坦克 {tk.name} 站最前面（站位 {tk.pos}，队里其他人最靠前的是 "
-                              f"{min((u.pos for u in plan.team if u.role != 'tank' and u.pos is not None), default='?')}）。")
+                              f"{min((u.pos for u in plan.team if not ST.real_tank(u) and u.pos is not None), default='?')}）。")
                 elif front is False:
                     r.log.say("      注意：名单里的坦克都站不到最前面（有输出比坦克站得还靠前），这一场的坦克挡不了刀。")
             elif "tank" in (tweak2.get("need") or []):                       # 这一场要坦克，可队里没有坦克
-                has_tank = any(u.role == "tank" for u in units)
+                has_tank = any(ST.real_tank(u) for u in units)
                 sub = ST.stand_in_tank(plan.team) if not has_tank else None
                 if sub is not None:
                     behind = min((u.pos for u in plan.team if u is not sub and u.pos is not None), default="?")
@@ -1856,6 +1882,14 @@ class Walk:
                 ps = sorted(u.pos for u in plan.team)
                 r.log.say(f"      这一关要站位集中（攻略：伤害看最前面的人和其他人离得多远）：这一队站位 {ps[0]}～{ps[-1]}，"
                           f"最前面的人和第二个人差 {ps[1] - ps[0] if len(ps) > 1 else 0}。")
+            van2 = (tweak2 or {}).get("vanguard")
+            if van2 in ST.SIDES and len(known_pos) == len(plan.team) and plan.team and plan.profile != "fast":
+                vs2 = [u for u in sorted(plan.team, key=lambda u: u.pos) if ST.is_vanguard(u, van2)]
+                have2 = len({u.name for u in units if ST.is_vanguard(u, van2)})
+                fr2 = min(plan.team, key=lambda u: u.pos)
+                r.log.say(f"      这一关按“{ST.ATK_CN[van2]}前卫凑在一起打”来排（不硬要坦克）：这一队带了 {len(vs2)} 个{ST.ATK_CN[van2]}前卫"
+                          + (f"（{'、'.join(u.name or '？' for u in vs2)}）" if vs2 else "") + f"，名单里一共有 {have2} 个；"
+                          f"站最前面的是 {fr2.name or '？'}（站位 {fr2.pos}，耐打 {fr2.tough:g}）。")
             gap2 = float((tweak2 or {}).get("spread") or 0.0)
             near2 = ST.crowd(plan.team, gap2) if gap2 > 0 else None
             if gap2 > 0 and len(known_pos) == len(plan.team) and plan.team:
@@ -2112,6 +2146,10 @@ class Walk:
         kind = KIND_CN.get(self.battle_kind, self.battle_kind)
         if self.tweak:
             r.log.say(f"      敌人：{self.enemy}（{kind}）。攻略里的对策：{self.tweak.get('guide', '')}")
+            if self.tweak.get("relic_dot"):          # 这一关主要靠削弱系列遗物的持续伤害（好朋友X）：说一句现在几级
+                lv = int(self.series.get("weaken", 0) or 0)
+                r.log.say("      " + relic_dot_note(lv))
+                r.log.event("relic_dot", enemy=self.enemy, weaken=lv)
         elif got["bar"]:
             r.log.shot(s.img, "enemy_unknown", png=True)
             seen = f"读到的字是“{got['text']}”" if got["text"] else "名字没读出来"
@@ -2258,9 +2296,16 @@ class Walk:
         fac = self.wins.est_factor(self.enemy) if self.wins is not None else None
         fac_all = self.wins.est_factor_all() if self.wins is not None else None
         if fac is not None and got["nom"].win and got["nom"].time * fac[0] > WN.TIME_LIMIT:
-            distrust = fac[0]
-            lines.append(f"        但是这个敌人真机上的用时是估算的 {fac[0]:g} 倍左右（看了 {fac[1]} 场的记录），照这个算这一队要 {got['nom'].time * fac[0]:.0f} 秒，90 秒里打不完："
-                         "估算对它不准，这一场不按估算换队，上按攻略对策排的那一队。")
+            # 2026-11-28：规则排的那一队连推演都说打不完（或者会倒光）的时候，退回去上它没有道理——推演偏乐观，它说不行的真机上更不行。
+            # （熔岩龙那一趟：规则队“90 秒到了敌人还剩 64%”，照样上了三次、三次都是时间到。）这种时候还是上推演最好的那一队
+            rule_dead = rule_res is not None and not rule_res[0].win and not same
+            if rule_dead:
+                lines.append(f"        （这个敌人真机上的用时是估算的 {fac[0]:g} 倍左右，照这个算这一队要 {got['nom'].time * fac[0]:.0f} 秒，也悬；"
+                             "但规则排的那一队连推演都打不完，还是上推演最好的这一队。）")
+            else:
+                distrust = fac[0]
+                lines.append(f"        但是这个敌人真机上的用时是估算的 {fac[0]:g} 倍左右（看了 {fac[1]} 场的记录），照这个算这一队要 {got['nom'].time * fac[0]:.0f} 秒，90 秒里打不完："
+                             "估算对它不准，这一场不按估算换队，上按攻略对策排的那一队。")
         elif fac is not None and abs(fac[0] - 1.0) >= 0.3:
             lines.append(f"        （这个敌人真机上的用时是估算的 {fac[0]:g} 倍左右，这一队实际大约要 {got['nom'].time * fac[0]:.0f} 秒。）")
         elif fac is None and fac_all is not None and got["nom"].win and abs(fac_all[0] - 1.0) >= 0.3:
